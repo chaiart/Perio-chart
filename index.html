@@ -573,7 +573,7 @@ function parseProg(s){
 const emptySurf=()=>({pd:['','',''],re:['','',''],mgj:''});
 const emptyTooth=()=>({missing:false,mo:'',fu:{M:'',D:'',B:'',L:''},prog:'',bone:'',local:'',restor:'',endo:'',B:emptySurf(),L:emptySurf()});
 const emptyShifters=()=>({systemic:false,compliance:false,parafunction:false,occlusion:false,molarIncisor:false});
-const emptyPhase=()=>({date:'',teeth:{},dx:'',overall:'',stage:'',shifters:emptyShifters(),printedAt:''});
+const emptyPhase=()=>({date:'',teeth:{},dx:'',overall:'',stage:'',shifters:emptyShifters(),printedAt:'',editedAt:''});
 const defaultState=()=>{
   const ph={};PHASES.forEach(p=>ph[p]=emptyPhase());
   return {hn:'',phase:'Hygienic',phases:ph,opts:{mgj:false,fu:false}};
@@ -696,6 +696,7 @@ document.addEventListener('keydown',ev=>{
 });
 async function signOutGoogle(){
   if(!fbMods)return;
+  flushCloudSave();
   try{await fbMods.authM.signOut(fbAuth);}catch(_){}
   session.clinicId='';session.clinicName='';session.hn='';session.patientRef=null;saveSession();
   clinicsCache=null;patientsCache=null;
@@ -717,10 +718,30 @@ const hnNorm=h=>String(h||'').trim().toUpperCase().replace(/[^A-Za-z0-9_\-.~:@+]
 let hnQuery='',hnNewArmed='',renameOpen=false;
 function hnMatches(){
   const q=hnNorm(hnQuery),all=patientsCache||[];
-  if(!q)return all;
-  return all.filter(p=>hnNorm(p.hn).includes(q)).sort((a,b)=>(hnNorm(b.hn)===q)-(hnNorm(a.hn)===q));
+  if(!q)return showPrinted?all:all.filter(p=>!isPrinted(p));   // ไม่ได้ค้นหา: ซ่อน HN ที่พิมพ์แล้ว เว้นแต่ติ๊กให้แสดง
+  return all.filter(p=>hnNorm(p.hn).includes(q)).sort((a,b)=>(hnNorm(b.hn)===q)-(hnNorm(a.hn)===q));   // ค้นหา: รวม HN ที่พิมพ์แล้วเสมอ
 }
-const printedBadge=p=>{const any=Object.values(p.phases||{}).some(ph=>ph&&ph.printedAt);return any?'<small style="color:var(--ok)">มีการพิมพ์/ส่งออกแล้ว</small>':'<small>ยังไม่เคยพิมพ์</small>';};
+/* พิมพ์แล้ว = ทุก Phase ที่มีข้อมูลถูกพิมพ์/ส่งออกแล้ว และไม่มีการแก้ข้อมูลหลังพิมพ์ */
+let showPrinted=false;
+const PATIENT_LIMIT=300;
+const ms=t=>Date.parse(t||'')||0;
+const phasesOf=p=>PHASES.map(k=>(p.phases||{})[k]).filter(Boolean);
+const phasePending=ph=>phaseHasData(ph)&&(!ph.printedAt||ms(ph.editedAt)>ms(ph.printedAt));
+const isPrinted=p=>{const l=phasesOf(p);return l.some(ph=>ph.printedAt)&&!l.some(phasePending);};
+/* วันที่ลงข้อมูลล่าสุด (การสั่งพิมพ์หรือเปิดดูไม่นับ) */
+const lastDataAt=p=>Math.max(0,...phasesOf(p).filter(phaseHasData).map(ph=>ms(ph.editedAt)))||ms(p.updatedAt)||ms(p.createdAt);
+function hiddenNoteHtml(){
+  const all=patientsCache||[],n=all.filter(isPrinted).length,out=[];
+  if(!hnQuery.trim()&&!showPrinted&&all.length&&n===all.length)out.push('คนไข้ทุกรายในรายชื่อพิมพ์แล้ว ติ๊กช่องด้านบนเพื่อแสดง หรือพิมพ์ HN เพื่อค้นหา');
+  if(all.length>=PATIENT_LIMIT)out.push(`รายชื่อโหลดเฉพาะ ${PATIENT_LIMIT} รายล่าสุด HN ที่เก่ากว่านั้นให้พิมพ์เลขเต็มแล้วกดเปิด`);
+  return out.join('<br>');
+}
+const showPrintedLabel=()=>`แสดง HN ที่พิมพ์แล้ว (${(patientsCache||[]).filter(isPrinted).length} ราย)`;
+const printedBadge=p=>{
+  const at=lastDataAt(p),d=at?`<small style="display:block">ลงข้อมูล ${new Date(at).toLocaleDateString('th-TH',{day:'numeric',month:'short',year:'2-digit'})}</small>`:'';
+  const st=isPrinted(p)?'<small style="color:var(--ok)">พิมพ์/ส่งออกแล้ว</small>'
+    :phasesOf(p).some(ph=>ph.printedAt)?'<small style="color:var(--warn)">มีข้อมูลที่ยังไม่ได้พิมพ์</small>':'<small>ยังไม่เคยพิมพ์</small>';
+  return d+st;};
 function hnListHtml(){
   const q=hnNorm(hnQuery);
   return hnMatches().map(p=>`<button class="qbtn" data-a="pickHn" data-hn="${esc(p.hn)}"${q&&hnNorm(p.hn)===q?' aria-pressed="true"':''}><b>HN ${esc(p.hn)}</b>${printedBadge(p)}</button>`).join('');
@@ -740,6 +761,7 @@ function updateHnUi(){
   const ls=document.getElementById('hnList');if(ls)ls.innerHTML=hnListHtml();
   const b=document.getElementById('openHnBtn');if(b){b.innerHTML=hnOpenLabel();b.classList.toggle('warn',!!hnNewArmed);b.classList.toggle('primary',!hnNewArmed);}
   const ln=document.getElementById('hnListNote');if(ln)ln.hidden=!(hnQuery.trim()&&patientsCache&&patientsCache.length&&!hnMatches().length);
+  const hd=document.getElementById('hnHiddenNote');if(hd)hd.innerHTML=hiddenNoteHtml();
 }
 async function patientExists(hn){
   const db=await ensureDb();if(!db||!session.clinicId)return null;
@@ -757,8 +779,8 @@ async function refreshPatients(){
   if(!session.clinicId){patientsCache=[];return;}
   const db=await ensureDb();
   if(!db){patientsCache=[];if(stage===1)renderStage();return;}
-  try{const snap=await db.collection('clinics/'+session.clinicId+'/patients').orderBy('updatedAt','desc').limit(300).get();
-    patientsCache=snap.docs.map(d=>({id:d.id,...d.data()}));
+  try{const snap=await db.collection('clinics/'+session.clinicId+'/patients').orderBy('updatedAt','desc').limit(PATIENT_LIMIT).get();
+    patientsCache=snap.docs.map(d=>backfillEdited({id:d.id,...d.data()})).sort((a,b)=>lastDataAt(b)-lastDataAt(a));
   }catch(e){patientsCache=[];if(permDenied(e)){cloudState='denied';}}
   if(stage===1)renderStage();
 }
@@ -767,6 +789,39 @@ async function addClinicCloud(name){
   const id=uniqId('clinic');
   try{await db.collection('clinics').doc(id).set({name,createdAt:new Date().toISOString()});}catch(_){return null;}
   return {id,name};
+}
+/* ลายเซ็นข้อมูลของ Phase: ว่าง = ยังไม่มีข้อมูลตรวจ (วันที่อย่างเดียวหรือช่องว่างไม่นับ) */
+function phaseSig(ph){
+  if(!ph)return '';
+  const v=x=>x===undefined||x===null?'':x,su=x=>x?[(x.pd||[]).map(v),(x.re||[]).map(v),v(x.mgj)]:[];
+  const has=a=>a.some(x=>Array.isArray(x)?has(x):x!==''&&x!==false);
+  const out=[];
+  Object.keys(ph.teeth||{}).sort().forEach(k=>{
+    const t=ph.teeth[k]||{},fu=t.fu||{};
+    const a=[!!t.missing,v(t.mo),v(fu.M),v(fu.D),v(fu.B),v(fu.L),v(t.prog),v(t.bone),v(t.local),v(t.restor),v(t.endo),su(t.B),su(t.L)];
+    if(has(a))out.push([k,a]);
+  });
+  const sh=SHIFTERS.map(x=>!!(ph.shifters&&ph.shifters[x.k])),g=[v(ph.dx),v(ph.overall),v(ph.stage),sh];
+  return out.length||has(g)?JSON.stringify([v(ph.date),g,out]):'';
+}
+const phaseHasData=ph=>!!phaseSig(ph);
+/* บันทึกเวลาลงข้อมูลแยกตาม Phase เฉพาะเมื่อข้อมูลเปลี่ยนจริง */
+let phaseSigs={};
+function resetEdited(){PHASES.forEach(p=>phaseSigs[p]=phaseSig(state.phases[p]));}
+function touchEdited(){
+  PHASES.forEach(p=>{
+    const ph=state.phases[p],sg=phaseSig(ph);if(sg===phaseSigs[p])return;
+    phaseSigs[p]=sg;ph.editedAt=sg?new Date().toISOString():'';
+    if(p===state.phase){sum.url=null;sum.blob=null;}   // สรุปที่สร้างไว้เก่าแล้ว ต้องสร้างใหม่ก่อนพิมพ์
+  });
+}
+/* ข้อมูลเก่าที่ยังไม่มี editedAt: ประมาณจากเวลาบันทึกล่าสุดของ HN (เผื่อ 2 นาทีให้การบันทึกที่เกิดจากการพิมพ์เอง) */
+function backfillEdited(p){
+  const l=phasesOf(p).filter(phaseHasData);
+  if(!l.length||l.some(ph=>ph.editedAt))return p;
+  const upd=p.updatedAt||p.createdAt||'',last=Math.max(...l.map(ph=>ms(ph.printedAt))),un=l.some(ph=>!ph.printedAt);
+  l.forEach(ph=>{ph.editedAt=!ph.printedAt||(!un&&ms(ph.printedAt)===last&&ms(upd)>last+120000)?upd:ph.printedAt;});
+  return p;
 }
 function freshPhases(){const ph={};PHASES.forEach(p=>ph[p]=emptyPhase());return ph;}
 function backfillPhases(phases){
@@ -794,6 +849,7 @@ async function loadOrCreatePatient(clinicId,hn){
 }
 async function openPatient(hn){
   hn=String(hn||'').trim();if(!hn)return;
+  flushCloudSave();
   hnQuery='';hnNewArmed='';renameOpen=false;
   toast('กำลังเปิดข้อมูล HN '+hn+' ...');
   const res=await loadOrCreatePatient(session.clinicId,hn);
@@ -802,6 +858,7 @@ async function openPatient(hn){
     state.hn=res.data.hn;
     state.phases=backfillPhases(res.data.phases||freshPhases());
     state.opts=res.data.opts||{mgj:false,fu:false};
+    backfillEdited({phases:state.phases,updatedAt:res.data.updatedAt,createdAt:res.data.createdAt});
     toast('เปิดข้อมูล HN '+session.hn+' แล้ว (ซิงก์กับคลังข้อมูลกลาง)');
   }else{
     session.hn=hn;session.patientRef=null;
@@ -810,6 +867,7 @@ async function openPatient(hn){
     toast('ออฟไลน์: ใช้ข้อมูลในเครื่องนี้เท่านั้น (จะไม่ซิงก์ข้ามเครื่อง)');
   }
   state.phase='Hygienic';if(!P().date)P().date=todayIso();
+  resetEdited();
   hist.length=0;sum.url=null;sum.blob=null;
   refreshAll();setStage(1);
 }
@@ -824,21 +882,28 @@ let saveTimer=null,cloudSaveTimer=null;
 let cloudSyncUi='idle'; // idle|pending|synced|error|offline
 function setCloudSyncUi(s){cloudSyncUi=s;const el=document.getElementById('cloudSync');if(el)el.textContent=CLOUD_UI_TXT[s]||'';}
 const CLOUD_UI_TXT={pending:'⏳ กำลังบันทึกขึ้นคลังข้อมูลกลาง...',synced:'☁️ บันทึกขึ้นคลังข้อมูลกลางแล้ว',error:'⚠️ บันทึกคลังข้อมูลกลางไม่สำเร็จ (จะลองใหม่)',offline:'📱 โหมดออฟไลน์ เก็บในเครื่องนี้เท่านั้น'};
+/* ผูกกับ HN ที่กำลังเปิดตอนสั่งบันทึก เพื่อให้เปลี่ยนคนไข้ทันทีได้โดยค่าล่าสุดไม่หาย */
+let pendingCloud=null;
+function flushCloudSave(){clearTimeout(cloudSaveTimer);const f=pendingCloud;pendingCloud=null;if(f)f();}
+function cancelCloudSave(){clearTimeout(cloudSaveTimer);pendingCloud=null;}
 function save(){
+  touchEdited();
+  clearTimeout(saveTimer);
   if(!session.patientRef){
-    clearTimeout(saveTimer);
     saveTimer=setTimeout(()=>{try{localStorage.setItem(STORE,JSON.stringify(state));}catch(_){}},400);
     return;
   }
-  clearTimeout(saveTimer);
-  saveTimer=setTimeout(()=>{try{localStorage.setItem('perio-cache-'+session.clinicId+'-'+hnDocId(session.hn),JSON.stringify({phases:state.phases,opts:state.opts}));}catch(_){}},400);
+  const ref=session.patientRef,phases=state.phases,opts=state.opts,cacheKey='perio-cache-'+session.clinicId+'-'+hnDocId(session.hn);
+  saveTimer=setTimeout(()=>{try{localStorage.setItem(cacheKey,JSON.stringify({phases,opts}));}catch(_){}},400);
   clearTimeout(cloudSaveTimer);
   setCloudSyncUi('pending');
-  cloudSaveTimer=setTimeout(()=>{
-    session.patientRef.update({phases:state.phases,opts:state.opts,updatedAt:new Date().toISOString()})
-      .then(()=>setCloudSyncUi('synced'))
-      .catch(()=>setCloudSyncUi('error'));
-  },700);
+  pendingCloud=()=>{
+    const ui=x=>{if(session.patientRef===ref)setCloudSyncUi(x);};
+    ref.update({phases,opts,updatedAt:new Date().toISOString()})
+      .then(()=>ui('synced'))
+      .catch(()=>{ui('error');if(session.patientRef!==ref)toast('บันทึกข้อมูล HN ก่อนหน้าไม่สำเร็จ เปิด HN นั้นตรวจอีกครั้ง');});
+  };
+  cloudSaveTimer=setTimeout(flushCloudSave,700);
 }
 const P=()=>state.phases[state.phase];
 function T(f){
@@ -1613,9 +1678,11 @@ function stageHtml(){
         <button class="btn ${hnNewArmed?'warn':'primary'}" data-a="openHn" id="openHnBtn">${hnOpenLabel()}</button>
         <button class="btn" data-a="changeClinic">เปลี่ยนคลินิก</button>
       </div>
-      <div class="grp" style="margin-top:14px"><span>คนไข้ของคลินิกนี้ (ล่าสุดก่อน)</span>
+      <div class="grp" style="margin-top:14px"><span>คนไข้ของคลินิกนี้ (เรียงตามวันที่ลงข้อมูลล่าสุด)</span>
+        <div class="checks"><label><input type="checkbox" id="showPrinted" ${showPrinted?'checked':''}>${showPrintedLabel()}</label></div>
         <div class="qgrid" id="hnList">${hnListHtml()}</div>
         <p class="note" id="hnListNote"${hnQuery.trim()&&patientsCache&&patientsCache.length&&!hnMatches().length?'':' hidden'}>ไม่มี HN ที่ตรงกับเลขที่พิมพ์</p>
+        <p class="note" id="hnHiddenNote">${hiddenNoteHtml()}</p>
         ${patientsCache===null?'<p class="note">กำลังโหลดรายชื่อคนไข้...</p>':(patientsCache&&!patientsCache.length?'<p class="note">ยังไม่มีคนไข้ในคลินิกนี้ พิมพ์ HN ด้านบนเพื่อเริ่มรายแรก</p>':'')}
       </div>`;
     }
@@ -2036,7 +2103,7 @@ function act(a,el){
       delptTimer=setTimeout(()=>{delptArmed=false;el.textContent='ลบ HN นี้ออกจากระบบ';},4000);return;}
     clearTimeout(delptTimer);delptArmed=false;
     const hn=state.hn,ref=session.patientRef,cid=session.clinicId;
-    clearTimeout(saveTimer);clearTimeout(cloudSaveTimer);   // กันตัวบันทึกอัตโนมัติเขียนกลับหลังลบ
+    clearTimeout(saveTimer);cancelCloudSave();   // กันตัวบันทึกอัตโนมัติเขียนกลับหลังลบ
     el.disabled=true;el.textContent='กำลังลบ...';
     ref.delete().then(()=>{
       try{localStorage.removeItem('perio-cache-'+cid+'-'+hnDocId(hn));}catch(_){}
@@ -2067,9 +2134,11 @@ function act(a,el){
       saveSession();refreshPatients();renderStage();
     });break;}
   case 'changeClinic':{
+    flushCloudSave();
     session.clinicId='';session.clinicName='';session.hn='';session.patientRef=null;
     clinicsCache=null;patientsCache=null;saveSession();setCloudSyncUi('idle');refreshClinics();renderStage();break;}
   case 'changeHn':{
+    flushCloudSave();
     session.hn='';session.patientRef=null;patientsCache=null;setCloudSyncUi('idle');refreshPatients();renderStage();break;}
   case 'pickHn': openPatient(el.dataset.hn);break;
   case 'renameOpen': renameOpen=true;renderStage();{const i=document.getElementById('hnNew');if(i){i.focus();i.select();}}break;
@@ -2080,7 +2149,7 @@ function act(a,el){
     const oldHn=state.hn,cid=session.clinicId,oldRef=session.patientRef;
     if(!hnNorm(nv)){toast('พิมพ์ HN ใหม่ก่อน');break;}
     if(nv===oldHn){renameOpen=false;renderStage();break;}
-    clearTimeout(saveTimer);clearTimeout(cloudSaveTimer);   // กันตัวบันทึกอัตโนมัติเขียนลง HN เดิมระหว่างย้าย
+    clearTimeout(saveTimer);cancelCloudSave();   // กันตัวบันทึกอัตโนมัติเขียนลง HN เดิมระหว่างย้าย
     el.disabled=true;el.textContent='กำลังแก้เลข HN...';
     const now=new Date().toISOString();
     const done=newRef=>{
@@ -2161,6 +2230,7 @@ function bind(){
     const b=e.target.closest('[data-a="opt"]');if(b)act('opt',b);
     const sh=e.target.closest('[data-a="shift"]');if(sh)act('shift',sh);
     const tf=e.target.closest('[data-a="toothfac"]');if(tf)act('toothfac',tf);
+    if(e.target.id==='showPrinted'){showPrinted=e.target.checked;updateHnUi();}
     if(e.target.id==='pdate'){P().date=e.target.value;save();}
   });
   stageEl.addEventListener('input',e=>{
@@ -2264,6 +2334,7 @@ function bind(){
 
 /* เริ่มต้น */
 if(!P().date)P().date=todayIso();
+resetEdited();
 buildChart();bind();refreshAll();setMicUi();
 cursor.param='re';cursor.surf='B';
 setStage(1);
